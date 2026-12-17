@@ -142,6 +142,13 @@ extension WindowRoomTests {
         #expect(reloaded.lastEnteredAt == Date(timeIntervalSince1970: 100))
     }
 
+    @MainActor @Test func aMultiDisplayRoomPersistsItsWindowDisplays() throws {
+        let scratch = try ScratchDefaults("window-rooms")
+        let room = Self.multiDisplayRoom()
+        try RoomStore(defaults: scratch.defaults).add(room)
+        #expect(RoomStore(defaults: scratch.defaults).room(id: room.id) == room)
+    }
+
     @MainActor @Test func oneBadRecordNeverCostsTheLibrary() throws {
         let scratch = try ScratchDefaults("window-rooms")
         let mixed = #"[{"name":"Kept","layout":"someday","windows":[{"bundleID":"a"}]},{"windows":[]}]"#
@@ -149,6 +156,7 @@ extension WindowRoomTests {
         let rooms = RoomStore(defaults: scratch.defaults).rooms
         #expect(rooms.map(\.name) == ["Kept"])
         #expect(rooms.first?.layout == .auto, "an unknown layout resets to Auto")
+        #expect(rooms.first?.windows.first?.displayUUID == nil)
     }
 
     @MainActor @Test func aRoomRemovesAndAnImportDropsDuplicatesAndEmptyRooms() throws {

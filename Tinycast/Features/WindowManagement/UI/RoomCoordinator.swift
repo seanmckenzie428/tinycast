@@ -201,7 +201,8 @@ final class RoomCoordinator {
             let screen = snapshot.screen(uuid: targetDisplayUUID)
         else { return preview.hide() }
         let plan = RoomPlan.make(
-            room, windows: snapshot.windows, on: screen, gap: gap, minimums: minimums.sizes,
+            room, windows: snapshot.windows, on: screen, screens: snapshot.screens, gap: gap,
+            minimums: minimums.sizes,
             claimed: store.claimedWindowIDs(excluding: room.id))
         let cards = plan.placements.compactMap { placement in
             snapshot.window(placement.handle).map { card(for: $0, at: placement.frame) }
@@ -381,15 +382,17 @@ final class RoomCoordinator {
 
     private static let appResultLimit = 30
 
-    /// The picked members as the room they would make here: Auto, in the order picked.
+    /// The picked members as the room they would make here, in the order picked.
     func previewPicked() {
         guard isScreenOpen else { return }
         holdsPreview = false
         guard let snapshot = session.snapshot, let screen = snapshot.screen(uuid: targetDisplayUUID)
         else { return preview.hide() }
         let members = session.picked.compactMap { member(for: $0, in: snapshot) }
-        let frames = RoomLayoutEngine.frames(
-            count: members.count, kind: .auto, in: screen.screen.visibleFrame, gap: gap,
+        let room = pickedRoom(in: snapshot, on: screen)
+        let frames = RoomPlan.frames(
+            for: room, indices: Array(room.windows.indices), kind: room.layout(onDisplay: screen.display.uuid),
+            on: screen, screens: snapshot.screens, gap: gap,
             minimums: members.map { minimums.size(for: $0.bundleID) })
         let cards = zip(members, frames).map { member, frame in
             RoomPreviewCard(
@@ -428,39 +431,18 @@ final class RoomCoordinator {
 
     /// ⌘↵ in the picker: the picked windows and apps become the room, in the order picked.
     func savePicked() {
-        guard let snapshot = session.snapshot else { return }
-        let picks = session.picked
-        guard !picks.isEmpty else {
+        guard let snapshot = session.snapshot, let screen = snapshot.screen(uuid: targetDisplayUUID)
+        else { return }
+        guard !session.picked.isEmpty else {
             core.showMessage(
                 String(localized: "Pick at least one window or app for the room"), tone: .neutral)
             return
         }
-        let name = session.roomName
-        let base = session.editingID.flatMap(store.room(id:)) ?? Room(name: name)
-        guard !session.keepsUnavailableMember(of: base) else {
+        let room = pickedRoom(in: snapshot, on: screen)
+        if let base = session.editingID.flatMap(store.room(id:)), session.keepsUnavailableMember(of: base) {
             core.showMessage(String(localized: "Couldn't save the room"), tone: .danger)
             return
         }
-        let windows = picks.compactMap { pick -> RoomLiveWindow? in
-            guard case .window(let handle) = pick else { return nil }
-            return snapshot.window(handle)
-        }
-        var room = base
-        if !windows.isEmpty {
-            guard let (learned, _) = learn(base, from: windows, in: snapshot, keepsOrder: true)
-            else { return }
-            room = learned
-        }
-        // `learn` keeps the picked order, so its windows slot back between the apps one by one.
-        var learnedWindows = room.windows.makeIterator()
-        room.windows = picks.compactMap { pick in
-            switch pick {
-            case .window: return learnedWindows.next()
-            case .app(let app):
-                return RoomWindow(bundleID: app.bundleID, appName: app.name, title: "")
-            }
-        }
-        room.name = name
         do {
             if session.editingID == nil { try store.add(room) } else { try store.update(room) }
         } catch {
@@ -472,9 +454,35 @@ final class RoomCoordinator {
         enterRoom(id: room.id)
     }
 
+    private func pickedRoom(in snapshot: RoomWindowSweep.Snapshot, on screen: WindowLayoutScreen) -> Room {
+        let picks = session.picked
+        let windows = picks.compactMap { pick -> RoomLiveWindow? in
+            guard case .window(let handle) = pick else { return nil }
+            return snapshot.window(handle)
+        }
+        var room = session.editingID.flatMap(store.room(id:)) ?? Room(name: session.roomName)
+        if !windows.isEmpty {
+            room = RoomArrangement.learn(
+                room, from: windows, on: screen, screens: snapshot.screens, gap: gap,
+                minimums: windows.map { minimums.size(for: $0.bundleID) }, keepsOrder: true).room
+        }
+        // `learn` keeps the picked order, so its windows slot back between the apps one by one.
+        var learnedWindows = room.windows.makeIterator()
+        room.windows = picks.compactMap { pick in
+            switch pick {
+            case .window: return learnedWindows.next()
+            case .app(let app):
+                return RoomWindow(bundleID: app.bundleID, appName: app.name, title: "")
+            }
+        }
+        room.name = session.roomName
+        return room
+    }
+
     /// Remembers how the room's open windows sit now: the closest layout, or exactly as is.
     func rememberArrangement(of room: Room) {
-        guard let snapshot = session.snapshot else { return }
+        guard let snapshot = session.snapshot, let screen = snapshot.screen(uuid: targetDisplayUUID)
+        else { return }
         let assignment = RoomWindowMatcher.assign(
             room.windows, to: snapshot.windows, claimed: store.claimedWindowIDs(excluding: room.id))
         let arranged = room.windows.indices.filter { index in
@@ -488,10 +496,9 @@ final class RoomCoordinator {
             core.showMessage(String(localized: "None of \(room.name)’s windows are open"), tone: .neutral)
             return
         }
-        guard
-            let (updated, reading) = learn(
-                room, from: windows, keeping: kept, in: snapshot, keepsOrder: false)
-        else { return }
+        let (updated, reading) = RoomArrangement.learn(
+            room, from: windows, keeping: kept, on: screen, screens: snapshot.screens, gap: gap,
+            minimums: windows.map { minimums.size(for: $0.bundleID) }, keepsOrder: false)
         do {
             try store.update(updated)
         } catch {
@@ -501,25 +508,6 @@ final class RoomCoordinator {
         }
         core.showMessage(
             String(localized: "\(room.name) — remembered as \(reading.kind.title)"), tone: .success)
-    }
-
-    /// Read on the display most of the windows share, which is where their arrangement is.
-    private func learn(
-        _ room: Room, from windows: [RoomLiveWindow], keeping kept: [RoomWindow] = [],
-        in snapshot: RoomWindowSweep.Snapshot, keepsOrder: Bool
-    ) -> (Room, RoomArrangement.Reading)? {
-        let screens = snapshot.screens.map(\.screen)
-        let hosts = windows.map { WindowPlacementEngine.screen(containing: $0.frame, in: screens)?.id }
-        let counts = Dictionary(grouping: hosts.compactMap { $0 }, by: { $0 }).mapValues(\.count)
-        let host = counts.max { $0.value < $1.value }?.key
-        guard
-            let screen = snapshot.screens.first(where: { $0.screen.id == host })
-                ?? snapshot.screen(uuid: targetDisplayUUID)
-        else { return nil }
-        let result = RoomArrangement.learn(
-            room, from: windows, keeping: kept, on: screen, spansDisplays: counts.count > 1, gap: gap,
-            minimums: windows.map { minimums.size(for: $0.bundleID) }, keepsOrder: keepsOrder)
-        return (result.room, result.reading)
     }
 
     func deleteRoom(_ room: Room) {

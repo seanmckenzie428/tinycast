@@ -1,9 +1,9 @@
 # Rooms
 
 A **room** is a project you walk into: a named set of windows, in order, and how they lay out.
-Entering one brings its windows to the display you are on, tiles them with Window Management's
-gap, and steps everything else back: apps with nothing in the room hide, and other windows of
-the room's apps park just off-screen. Nothing is ever closed.
+Entering one tiles its windows on the display you are on, or restores their saved positions across
+displays with **As Arranged**. Apps with nothing in the room hide, and other windows of the room's
+apps park just off-screen. Nothing is ever closed.
 
 The palette's **Switch Room** screen lists the rooms; the selected one is previewed over a blurred
 desk, and **Tab** tries its next layout while the cards glide there. Rooms ride on Window
@@ -37,7 +37,8 @@ under its MIT licence; [NOTICE.md](../../NOTICE.md) lists the adapted files.
   carries the plan out.
 - **A layout that no longer fits falls back to Auto** instead of overlapping or leaving the screen:
   a stored Focus, Columns or Grid is re-checked with `fits` on every enter, `.custom` needs every
-  room window present and a clean draw, `.saved` must fit the visible frame.
+  room window present and a clean draw, `.saved` needs the displays assigned to its open windows
+  and frames that fit them.
 - **One gap, one convention.** `RoomLayoutEngine.Area` sanitizes `windowGap` with
   `WindowPlacementEngine.sanitizedGap` and tiles inside `WindowPlacementEngine.canvas`, so a room
   and a snapped half sit on the same lines. Gap 0 tiles edge to edge.
@@ -84,7 +85,11 @@ under its MIT licence; [NOTICE.md](../../NOTICE.md) lists the adapted files.
 - **Auto** takes the first tidy layout (Focus, Columns, Grid for up to four windows; Grid first
   beyond) where every side window gets at least 480 × 360, and Stack only when nothing tidy fits.
 - **Custom** is Remember Arrangement's reading of windows placed side by side by hand, snapped to
-  the grid and filled so no hole remains. **As Arranged** keeps an overlapping arrangement exactly.
+  the grid and filled so no hole remains. **As Arranged** keeps each window's size and position
+  relative to its display. Choosing windows across displays, or using **Remember Arrangement**
+  after placing the room's windows across displays, selects **As Arranged**. If a display is
+  disconnected, Auto places the windows on the current display for that entry. The saved
+  arrangement applies again when the display returns.
 
 Every candidate is judged by `works` (on screen, every window at least 320 × 240) before
 anything is clamped. `distribute` splits a length into whole points that add up exactly, never
@@ -138,8 +143,9 @@ When an entry starts, it hides the palette with `restoreFocus: false`, then `Roo
 
 1. Prompts for Accessibility once, launches the room's apps that are not running, unhides the
    hidden ones and waits up to 600 ms for them to come back.
-2. Sweeps and plans on the palette's display (`openOnCursorScreen` decides, as for the palette);
-   a launched or just-unhidden app is waited on (10 s or 600 ms) for its windows.
+2. Sweeps and plans across the connected displays. The palette's display (`openOnCursorScreen`
+   decides) is the target for single-display layouts and the fallback for As Arranged. A launched
+   or just-unhidden app is waited on (10 s or 600 ms) for its windows.
 3. Places every window in one step, one `AXEnhancedUserInterface` suppression per app, through
    `AXWindowAccess.write`; learns minimum sizes and re-plans if one was new.
 4. Parks the other windows of the room's apps (ledger first) and returns any parked window whose

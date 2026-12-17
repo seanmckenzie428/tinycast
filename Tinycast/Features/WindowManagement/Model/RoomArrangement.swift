@@ -55,13 +55,33 @@ enum RoomArrangement {
     /// `room` rebuilt from open windows, then `kept`: the members no open window filled.
     static func learn(
         _ room: Room, from windows: [RoomLiveWindow], keeping kept: [RoomWindow] = [],
-        on screen: WindowLayoutScreen, spansDisplays: Bool, gap: CGFloat, minimums: [CGSize],
+        on target: WindowLayoutScreen, screens: [WindowLayoutScreen], gap: CGFloat, minimums: [CGSize],
         keepsOrder: Bool
     ) -> (room: Room, reading: Reading) {
+        let geometry = screens.map(\.screen)
+        let hosts = windows.map { window in
+            let host = WindowPlacementEngine.screen(containing: window.frame, in: geometry)
+            return screens.first { $0.screen.id == host?.id } ?? target
+        }
+        let assignedDisplays = Set(hosts.map { $0.display.uuid.lowercased() })
+            .union(kept.compactMap(\.displayUUID))
+        var updated = room
+        if assignedDisplays.count > 1 {
+            updated.windows = zip(windows, hosts).map { window, host in
+                RoomWindow(
+                    bundleID: window.bundleID, appName: window.appName, title: window.title,
+                    windowID: window.windowID,
+                    unitFrame: RoomWindow.unitFrame(of: window.frame, in: host.screen.visibleFrame),
+                    displayUUID: host.display.uuid)
+            } + kept
+            updated.layout = .saved
+            updated.layoutsByDisplay = [:]
+            return (updated, Reading(kind: .saved, order: Array(windows.indices), distance: 0))
+        }
+        let screen = hosts.first ?? target
         let visible = screen.screen.visibleFrame
         var reading = read(windows.map(\.frame), in: visible, gap: gap, minimums: minimums)
-        // Windows from several displays have no arrangement to read; the room lands on one.
-        if spansDisplays || (keepsOrder && reading.kind == .saved) {
+        if keepsOrder && reading.kind == .saved {
             reading = Reading(
                 kind: .auto, order: Array(windows.indices), distance: reading.distance)
         }
@@ -75,8 +95,15 @@ enum RoomArrangement {
         if reading.kind == .custom, let cells = reading.cells, cells.count == learned.count {
             for index in learned.indices { learned[index].cell = cells[index] }
         }
-        var updated = room
-        updated.windows = learned + kept
+        if room.windows.contains(where: { $0.displayUUID != nil }) {
+            updated.layout = .auto
+            updated.layoutsByDisplay = [:]
+        }
+        updated.windows = learned + kept.map { window in
+            var window = window
+            window.displayUUID = nil
+            return window
+        }
         updated.layoutsByDisplay[screen.display.uuid.lowercased()] = reading.kind
         return (updated, reading)
     }

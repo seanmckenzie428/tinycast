@@ -35,11 +35,11 @@ extension WindowRoomTests {
 
     static func learn(
         _ room: Room = build, from windows: [RoomLiveWindow] = sideBySide, keeping kept: [RoomWindow] = [],
-        spansDisplays: Bool = false, minimums: [CGSize] = [.zero, .zero], keepsOrder: Bool
+        minimums: [CGSize] = [.zero, .zero], keepsOrder: Bool
     ) -> (room: Room, reading: RoomArrangement.Reading) {
         RoomArrangement.learn(
             room, from: windows, keeping: kept, on: screen(monitor, uuid: "MONITOR"),
-            spansDisplays: spansDisplays,
+            screens: [screen(monitor, uuid: "MONITOR")],
             gap: gap, minimums: minimums, keepsOrder: keepsOrder)
     }
 
@@ -87,8 +87,79 @@ extension WindowRoomTests {
         #expect(Self.learn(from: cascade, minimums: [], keepsOrder: true).reading.kind == .auto)
     }
 
-    @Test func windowsFromSeveralDisplaysHaveNoArrangementToRead() {
-        #expect(Self.learn(spansDisplays: true, minimums: [], keepsOrder: false).reading.kind == .auto)
+    static let deskDisplay = screen(monitor, uuid: "main")
+    static let upperDisplay = screen(
+        CGRect(x: -1440, y: -840, width: 1440, height: 840), uuid: "upper", id: 2)
+    static let deskWindows = [
+        live(0, "editor", id: 11, frame: CGRect(x: 1240, y: 200, width: 1000, height: 700)),
+        live(1, "browser", id: 12, frame: CGRect(x: -1320, y: -750, width: 950, height: 620))
+    ]
+
+    static func multiDisplayRoom(keepsOrder: Bool = false) -> Room {
+        let base = Room(name: "Desk", layoutsByDisplay: ["main": .columns, "upper": .grid])
+        return RoomArrangement.learn(
+            base, from: deskWindows, on: deskDisplay, screens: [deskDisplay, upperDisplay],
+            gap: gap, minimums: [], keepsOrder: keepsOrder).room
+    }
+
+    @Test(arguments: [false, true])
+    func capturingWindowsAcrossDisplaysRestoresTheirFramesFromEitherDisplay(_ keepsOrder: Bool) {
+        let room = Self.multiDisplayRoom(keepsOrder: keepsOrder)
+        #expect(room.windows.map(\.displayUUID) == ["main", "upper"])
+        for target in [Self.deskDisplay, Self.upperDisplay] {
+            let plan = RoomPlan.make(
+                room, windows: Array(Self.deskWindows.reversed()), on: target,
+                screens: [Self.upperDisplay, Self.deskDisplay], gap: Self.gap, minimums: [:])
+            #expect(plan.placements.map(\.handle) == [0, 1])
+            #expect(plan.placements.map(\.frame) == Self.deskWindows.map(\.frame))
+        }
+    }
+
+    @Test func aDisconnectedDisplayUsesAutoAndReconnectingRestoresTheArrangement() {
+        let room = Self.multiDisplayRoom()
+        let target = Self.deskDisplay
+        let offline = RoomPlan.make(
+            room, windows: Self.deskWindows, on: target, screens: [target], gap: Self.gap, minimums: [:])
+        #expect(
+            offline.placements.map(\.frame)
+                == RoomLayoutEngine.frames(count: 2, kind: .auto, in: Self.monitor, gap: Self.gap))
+        let reconnected = Self.screen(
+            CGRect(x: 2560, y: 100, width: 1440, height: 840), uuid: "upper", id: 9)
+        let online = RoomPlan.make(
+            room, windows: Self.deskWindows, on: target, screens: [target, reconnected],
+            gap: Self.gap, minimums: [:])
+        #expect(online.placements.map(\.frame) == [
+            Self.deskWindows[0].frame, CGRect(x: 2680, y: 190, width: 950, height: 620)
+        ])
+    }
+
+    @Test func aClosedMemberLeavesOtherWindowsInTheirSavedSpots() {
+        let room = Self.multiDisplayRoom()
+        let plan = RoomPlan.make(
+            room, windows: [Self.deskWindows[0]], on: Self.deskDisplay, screens: [Self.deskDisplay],
+            gap: Self.gap, minimums: [:])
+        #expect(plan.missing == [1])
+        #expect(plan.placements.map(\.frame) == [Self.deskWindows[0].frame])
+    }
+
+    @Test func rememberingAnArrangementKeepsAClosedMembersSavedDisplay() {
+        let room = Self.multiDisplayRoom()
+        var editor = Self.deskWindows[0]
+        editor.frame.origin.x += 200
+        let remembered = RoomArrangement.learn(
+            room, from: [editor], keeping: [room.windows[1]], on: Self.deskDisplay,
+            screens: [Self.deskDisplay, Self.upperDisplay], gap: Self.gap, minimums: [], keepsOrder: false)
+        #expect(remembered.room.windows[1] == room.windows[1])
+        #expect(remembered.room.windows[0].frame(in: Self.monitor) == editor.frame)
+        #expect(remembered.reading.kind == .saved)
+    }
+
+    @Test func tabCanReturnToTheMultiDisplayArrangementAfterPickingAuto() {
+        var room = Self.multiDisplayRoom()
+        room.layoutsByDisplay["main"] = .auto
+        let choices = RoomPlan.layoutChoices(
+            for: room, windows: Self.deskWindows, on: Self.deskDisplay, gap: Self.gap, minimums: [:])
+        #expect(choices.contains(.saved))
     }
 
     @Test func aCustomReadingStoresEachCellAndAUnitFrameResolvesBack() {
@@ -316,7 +387,7 @@ extension WindowRoomTests {
         var seen: [[CGRect]] = []
         for kind in Self.choices(Self.three) where kind != .auto {
             let frames = RoomPlan.frames(
-                for: Self.three, indices: [0, 1, 2], kind: kind, in: Self.monitor, gap: Self.gap,
+                for: Self.three, indices: [0, 1, 2], kind: kind, on: Self.screen(Self.monitor), gap: Self.gap,
                 minimums: [.zero, .zero, .zero])
             #expect(!seen.contains(frames), "\(kind)")
             seen.append(frames)

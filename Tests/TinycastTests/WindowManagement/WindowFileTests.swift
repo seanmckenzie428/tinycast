@@ -194,6 +194,17 @@ struct WindowFileTests {
         #expect(decoded.aliases == [Self.writing.id: "wr"])
     }
 
+    @Test func aRoomRoundTripsItsWindowDisplays() throws {
+        var room = Self.writing
+        room.layout = .saved
+        room.windows[0].displayUUID = "main"
+        room.windows.append(
+            RoomWindow(bundleID: "com.example.editor", appName: "Editor", title: "Draft", displayUUID: "secondary"))
+        let json = WindowManagementFileFormat.json(room, shortcut: nil, alias: nil)
+        let decoded = try #require(WindowManagementFileFormat.rooms(from: .array([json])))
+        #expect(decoded.records.first?.windows.map(\.displayUUID) == ["main", "secondary"])
+    }
+
     @Test func aHandEditedRoomListResetsAnUnknownLayoutAndSkipsANamelessRoom() throws {
         let edited = try #require(
             WindowManagementFileFormat.rooms(

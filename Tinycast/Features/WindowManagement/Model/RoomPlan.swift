@@ -17,7 +17,7 @@ struct RoomLiveWindow: Equatable, Sendable {
     var appURL: URL?
 }
 
-/// Everything entering a room does on one display, decided before a single AX write. Pure.
+/// Everything entering a room does, decided before a single AX write. Pure.
 struct RoomPlan: Equatable, Sendable {
     struct Placement: Equatable, Sendable {
         var index: Int
@@ -38,14 +38,15 @@ struct RoomPlan: Equatable, Sendable {
 
     /// Deliberately blind to the feature switch: that guard lives in the coordinator.
     static func make(
-        _ room: Room, windows: [RoomLiveWindow], on screen: WindowLayoutScreen, gap: CGFloat,
+        _ room: Room, windows: [RoomLiveWindow], on screen: WindowLayoutScreen,
+        screens: [WindowLayoutScreen] = [], gap: CGFloat,
         minimums: [String: CGSize], claimed: Set<UInt32> = [], unavailableApps: Set<String> = []
     ) -> RoomPlan {
         let assignment = RoomWindowMatcher.assign(room.windows, to: windows, claimed: claimed)
         let found = room.windows.indices.filter { assignment[$0] != nil }
         let frames = frames(
             for: room, indices: found, kind: room.layout(onDisplay: screen.display.uuid),
-            in: screen.screen.visibleFrame, gap: gap,
+            on: screen, screens: screens, gap: gap,
             minimums: found.map { minimums[room.windows[$0].bundleID] ?? .zero })
         let placements = zip(found, frames).compactMap { index, frame -> Placement? in
             assignment[index].map { Placement(index: index, handle: windows[$0].handle, frame: frame) }
@@ -67,23 +68,34 @@ struct RoomPlan: Equatable, Sendable {
 
     /// Where the windows at `indices` go; a layout that no longer fits falls back to Auto.
     static func frames(
-        for room: Room, indices: [Int], kind: RoomLayoutKind, in visible: CGRect, gap: CGFloat,
-        minimums: [CGSize]
+        for room: Room, indices: [Int], kind: RoomLayoutKind, on screen: WindowLayoutScreen,
+        screens: [WindowLayoutScreen] = [], gap: CGFloat, minimums: [CGSize]
     ) -> [CGRect] {
         let count = indices.count
+        let visible = screen.screen.visibleFrame
         let auto = {
             RoomLayoutEngine.frames(
                 count: count, kind: .auto, in: visible, gap: gap, minimums: minimums)
         }
         switch kind {
         case .saved:
-            let rects = indices.map { index in
-                WindowPlacementEngine.clamped(
+            var rects: [CGRect] = []
+            for index in indices {
+                let window = room.windows[index]
+                var destination = visible
+                if let uuid = window.displayUUID, uuid != screen.display.uuid.lowercased() {
+                    guard let host = screens.first(where: { $0.display.uuid.lowercased() == uuid })
+                    else { return auto() }
+                    destination = host.screen.visibleFrame
+                }
+                let frame = WindowPlacementEngine.clamped(
                     RoomParking.returnFrame(
-                        for: room.windows[index].frame(in: visible), screens: [visible]),
-                    into: visible)
+                        for: window.frame(in: destination), screens: [destination]),
+                    into: destination)
+                guard destination.contains(frame) else { return auto() }
+                rects.append(frame)
             }
-            return rects.allSatisfy(visible.contains) ? rects : auto()
+            return rects
         case .custom:
             let cells = indices.compactMap { room.windows[$0].cell }
             guard cells.count == count, count == room.windows.count,
@@ -114,7 +126,12 @@ struct RoomPlan: Equatable, Sendable {
         let present = room.windows.indices.filter { assignment[$0] != nil }
         let count = present.count
         let current = room.layout(onDisplay: screen.display.uuid)
-        guard count > 1 else { return current == .auto ? [.auto] : [.auto, current] }
+        let canRecallArrangement = current == .saved || room.layout == .saved
+        guard count > 1 else {
+            var choices: [RoomLayoutKind] = current == .auto ? [.auto] : [.auto, current]
+            if canRecallArrangement, current != .saved { choices.append(.saved) }
+            return choices
+        }
         let sizes = present.map { minimums[room.windows[$0].bundleID] ?? .zero }
         let auto = RoomLayoutEngine.frames(
             count: count, kind: .auto, in: visible, gap: gap, minimums: sizes)
@@ -128,14 +145,13 @@ struct RoomPlan: Equatable, Sendable {
                     && present.allSatisfy { room.windows[$0].cell != nil }
                 if complete,
                     frames(
-                        for: room, indices: present, kind: .custom, in: visible, gap: gap,
+                        for: room, indices: present, kind: .custom, on: screen, gap: gap,
                         minimums: sizes) != auto
                 {
                     choices.append(kind)
                 }
             case .saved:
-                // Only Remember Arrangement makes one, so Tab never invents it.
-                if current == .saved { choices.append(kind) }
+                if canRecallArrangement { choices.append(kind) }
             case .auto, .focus, .stack, .columns, .grid:
                 guard
                     RoomLayoutEngine.fits(

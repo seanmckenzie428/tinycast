@@ -216,7 +216,8 @@ enum WindowManagementFileFormat {
                 "x": .number(Double(frame.minX)), "y": .number(Double(frame.minY)),
                 "width": .number(Double(frame.width)), "height": .number(Double(frame.height))
             ]),
-            "cell": window.cell.map(json) ?? .null
+            "cell": window.cell.map(json) ?? .null,
+            "displayUUID": text(window.displayUUID)
         ])
     }
 
@@ -249,7 +250,7 @@ enum WindowManagementFileFormat {
                     RoomWindow(
                         bundleID: bundleID, appName: window["appName"]?.string ?? bundleID,
                         title: window["title"]?.string ?? "", unitFrame: unitFrame(window["frame"]),
-                        cell: cell(window["cell"])))
+                        cell: cell(window["cell"]), displayUUID: window["displayUUID"]?.string))
             }
             var layout = RoomLayoutKind.auto
             if let spelled = item["layout"]?.string {

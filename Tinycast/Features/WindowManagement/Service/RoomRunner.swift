@@ -140,7 +140,7 @@ enum RoomRunner {
     ) -> RoomPlan? {
         guard let screen = snapshot.screen(uuid: context.displayUUID) else { return nil }
         return RoomPlan.make(
-            room, windows: snapshot.windows, on: screen, gap: context.gap,
+            room, windows: snapshot.windows, on: screen, screens: snapshot.screens, gap: context.gap,
             minimums: context.minimums.sizes, claimed: context.claimed,
             unavailableApps: Set(snapshot.unavailableApps.keys))
     }
